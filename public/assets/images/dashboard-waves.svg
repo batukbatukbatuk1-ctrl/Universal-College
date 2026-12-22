@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 240" fill="none">
+  <defs>
+    <linearGradient id="fade">
+      <stop stop-color="#2563EB" stop-opacity="0"/>
+      <stop offset="1" stop-color="#6366F1" stop-opacity=".22"/>
+    </linearGradient>
+    <path id="wave" d="M0 156C216 155 184 12 365 58S507 49 575 4"/>
+  </defs>
+  <g stroke="url(#fade)">
+    <use href="#wave"/>
+    <use href="#wave" y="10"/>
+    <use href="#wave" y="20"/>
+    <use href="#wave" y="30"/>
+    <use href="#wave" y="40"/>
+    <use href="#wave" y="50"/>
+    <use href="#wave" y="60"/>
+    <path d="m260 5 114 121L549 0M332 0l86 98 142-65" opacity=".55"/>
+  </g>
+</svg>

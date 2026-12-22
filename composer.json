@@ -1,0 +1,22 @@
+{
+  "name": "universal-college/attendance",
+  "require": {
+    "php": "^8.3",
+    "ext-pdo_mysql": "*",
+    "ext-sodium": "*",
+    "vlucas/phpdotenv": "^5.6",
+    "phpoffice/phpspreadsheet": "^5.0",
+    "dompdf/dompdf": "^3.1",
+    "phpmailer/phpmailer": "^6.10 || ^7.0",
+    "firebase/php-jwt": "^7.0",
+    "guzzlehttp/guzzle": "^7.9 || ^8.0"
+  },
+  "scripts": {
+    "test": "php tests/check.php"
+  },
+  "config": {
+    "platform": {
+      "php": "8.3.0"
+    }
+  }
+}

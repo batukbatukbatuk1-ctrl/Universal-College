@@ -1,0 +1,2 @@
+CREATE TABLE email_queue(id BIGINT PRIMARY KEY AUTO_INCREMENT,user_id INT NOT NULL,kind VARCHAR(32) NOT NULL,attempts INT DEFAULT 0,available_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(user_id) REFERENCES users(id),INDEX(available_at));
+CREATE TABLE reminder_runs(user_id INT,day DATE,PRIMARY KEY(user_id,day),FOREIGN KEY(user_id) REFERENCES users(id));

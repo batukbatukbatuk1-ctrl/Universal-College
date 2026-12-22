@@ -1,0 +1,50 @@
+name: Attendance tests
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      APP_ENV: test
+      DB_DATABASE: attendance_test
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_USERNAME: root
+    steps:
+      - name: Start isolated MySQL with temporary credentials
+        run: |
+          export MYSQL_ROOT_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$MYSQL_ROOT_PASSWORD"
+          echo "DB_PASSWORD=$MYSQL_ROOT_PASSWORD" >> "$GITHUB_ENV"
+          echo "MYSQL_PWD=$MYSQL_ROOT_PASSWORD" >> "$GITHUB_ENV"
+          docker run -d --name attendance-mysql -p 127.0.0.1:3306:3306 \
+            -e MYSQL_ROOT_PASSWORD -e MYSQL_DATABASE="$DB_DATABASE" mysql:8.4
+          for attempt in {1..60}; do
+            if MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h "$DB_HOST" -u root "$DB_DATABASE" -e 'SELECT 1' 2>/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_mysql, gd, zip, intl, sodium, mbstring
+      - run: composer install --prefer-dist --no-interaction
+      - run: php database/install.php
+      - run: mysql -h 127.0.0.1 -u root attendance_test < tests/fixtures.sql
+      - run: composer test
+      - run: php tests/integration.php
+      - run: php tests/oidc.php
+      - run: php tests/backup.php
+      - run: node tests/race.mjs
+      - name: HTTP workflows
+        env:
+          TEST_WORKBOOK: /tmp/uc-import.xlsx
+        run: |
+          export TEST_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$TEST_PASSWORD"
+          php tests/prepare_web.php /tmp/uc-import.xlsx
+          php -S 127.0.0.1:8081 -t public >/tmp/uc-server.log 2>&1 &
+          for attempt in {1..20}; do curl -fsS http://127.0.0.1:8081/ >/dev/null && break; sleep 1; done
+          node tests/web.mjs
