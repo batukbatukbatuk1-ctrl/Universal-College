@@ -763,6 +763,58 @@ th {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
   align-items: end;
 }
+.status-picker, .attendance-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.attendance-legend {
+  margin-top: 18px;
+  gap: 14px;
+}
+.attendance-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.status-mark {
+  --mark: #64748b;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 4px;
+  border: 2px solid var(--mark);
+  border-radius: 8px;
+  color: var(--ink);
+  font-weight: 700;
+}
+.status-present { --mark: #16803d; }
+.status-late { --mark: #b45309; }
+.status-absent { --mark: #b91c1c; }
+.status-sick { --mark: #2563eb; }
+.status-excused { --mark: #7c3aed; }
+.status-picker .status-mark { cursor: pointer; }
+.status-picker input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  min-height: 0;
+  cursor: pointer;
+}
+.status-mark:has(input:checked), .attendance-legend .status-mark {
+  background: var(--mark);
+  color: #fff;
+}
+.status-mark:has(input:focus-visible) {
+  outline: 3px solid var(--link);
+  outline-offset: 2px;
+}
+.status-mark:has(input:disabled) { opacity: .65; }
 .history-search {
   position: relative;
   grid-column: 1 / -1;

@@ -25,6 +25,12 @@ function dispatchPost(string $action, ?array $user): never
             return $p;
         })(),
         'open' => go('attendance', ['lesson' => openLesson($user)]),
+        'quick_attendance' => quickAttendance($user),
+        'archive_assignment' => (function () {
+            permit('manage');
+            transaction(fn() => archiveAssignment((int) post('id')));
+            return 'assignments';
+        })(),
         'save_lesson' => (function () use ($user) {
             saveLesson($user);
             $_SESSION['flash'] = 'saved';

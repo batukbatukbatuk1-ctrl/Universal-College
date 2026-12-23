@@ -16,7 +16,7 @@ const REPORT_SELECT = 'SELECT l.day,lp.name period,g.name group_name,teacher.nam
 const REPORT_RANGES = ['custom', 'five_days', 'daily', 'weekly', 'monthly', 'term'];
 const REPORT_BUCKETS = ['daily', 'weekly', 'monthly'];
 const REPORT_IDS = ['group_id', 'teacher_id', 'subject_id', 'semester_id'];
-const CARD_STATUSES = ['present', 'absent', 'late'];
+const CARD_STATUSES = ['present', 'absent', 'late', 'sick', 'excused'];
 
 function dashboardParams(): array
 {
@@ -182,7 +182,7 @@ function dashboardCards(array $u, string $where, array $args, array $counts, arr
         $totals = query('SELECT COUNT(DISTINCT s.id) students,COUNT(DISTINCT a.teacher_id) teachers,
             COUNT(DISTINCT a.group_id) AS `groups`,COUNT(DISTINCT a.subject_id) subjects' .
             ASSIGN_JOIN . " LEFT JOIN enrollments en ON en.group_id=g.id LEFT JOIN students s ON s.id=en.student_id
-            AND s.active=1 WHERE $scope AND g.active=1 AND teacher.active=1", $params)->fetch();
+            AND s.active=1 WHERE $scope AND a.active=1 AND g.active=1 AND teacher.active=1", $params)->fetch();
     } else {
         $totals = [
             'students' => one('SELECT COUNT(*) FROM students WHERE active=1'),
@@ -194,10 +194,12 @@ function dashboardCards(array $u, string $where, array $args, array $counts, arr
     $students = query("SELECT COUNT(DISTINCT CASE WHEN r.status='present' THEN r.student_id END) present,
         COUNT(DISTINCT CASE WHEN r.status='absent' THEN r.student_id END) absent,
         COUNT(DISTINCT CASE WHEN r.status='late' THEN r.student_id END) late,
+        COUNT(DISTINCT CASE WHEN r.status='sick' THEN r.student_id END) sick,
+        COUNT(DISTINCT CASE WHEN r.status='excused' THEN r.student_id END) excused,
         MAX(r.is_sample) sample_flag" . REPORT_JOIN . "WHERE $where", $args)->fetch();
     $filters['dashboard'] = 1;
     echo '<div class="cards">';
-    foreach (['students','teachers','groups','subjects','present','absent','late','percent'] as $key) {
+    foreach (['students','teachers','groups','subjects','present','absent','late','percent','sick','excused'] as $key) {
         $value = $key === 'percent' ? pct($counts) : ($totals[$key] ?? $students[$key]);
         $status = in_array($key, CARD_STATUSES, true);
         $page = $status ? 'reports' : ($key === 'percent' ? 'analytics' : $key);
@@ -213,6 +215,50 @@ function dashboardCards(array $u, string $where, array $args, array $counts, arr
         echo '<strong>' . label('sample_data') . '.</strong> ';
     }
     echo label('student_counts') . '</p>';
+}
+
+function dashboardPeriods(array $u, array $filters, string $where, array $args): void
+{
+    [$scope, $params] = assignmentFilter($u);
+    $periods = [
+        'daily' => [today(), today()],
+        'weekly' => [date('Y-m-d', strtotime('monday this week')), date('Y-m-d', strtotime('sunday this week'))],
+        'monthly' => [date('Y-m-01'), date('Y-m-t')],
+    ];
+    $term = $filters['semester_id'];
+    $conditions = [];
+    foreach ($periods as $name => [$start, $end]) {
+        $conditions[$name] = ['l.day BETWEEN ? AND ?', [$start, $end]];
+    }
+    $conditions['term'] = [
+        $term ? 'l.day BETWEEN sem.starts AND sem.ends' : '? BETWEEN sem.starts AND sem.ends AND l.day BETWEEN sem.starts AND sem.ends',
+        $term ? [] : [today()],
+    ];
+    echo '<section class="panel" data-dashboard-periods><h2>' . label('attendance_periods') . '</h2>';
+    $rows = [];
+    foreach ($conditions as $name => [$condition, $values]) {
+        $row = query("SELECT COUNT(DISTINCT CASE WHEN r.status='present' THEN r.student_id END) present,
+            COUNT(DISTINCT CASE WHEN r.status='late' THEN r.student_id END) late,
+            COUNT(DISTINCT CASE WHEN r.status='absent' THEN r.student_id END) absent,
+            COUNT(DISTINCT CASE WHEN r.status='sick' THEN r.student_id END) sick,
+            COUNT(DISTINCT CASE WHEN r.status='excused' THEN r.student_id END) excused,
+            SUM(r.status='present') present_rows,SUM(r.status='late') late_rows,SUM(r.status='absent') absent_rows" .
+            REPORT_JOIN . "WHERE $scope AND $condition", [...$params, ...$values])->fetch();
+        $row['percent'] = pct(['present' => (int) $row['present_rows'], 'late' => (int) $row['late_rows'], 'absent' => (int) $row['absent_rows']]);
+        $row['period'] = t($name === 'daily' ? 'today_attendance' : $name);
+        $rows[] = $row;
+    }
+    grid($rows, ['period'=>'range','present'=>'present','late'=>'late','absent'=>'absent','sick'=>'sick','excused'=>'excused','percent'=>'percent']);
+    echo '<h2>' . label('group_attendance') . '</h2><p>' . label('group_attendance_units') . '</p>';
+    $groups = query("SELECT g.name group_name,SUM(r.status='present') present,SUM(r.status='late') late,
+        SUM(r.status='absent') absent,SUM(r.status='sick') sick,SUM(r.status='excused') excused" .
+        REPORT_JOIN . "WHERE $where GROUP BY g.id,g.name ORDER BY g.name", $args)->fetchAll();
+    foreach ($groups as &$group) {
+        $group['percent'] = pct($group);
+    }
+    unset($group);
+    grid($groups, ['group_name'=>'groups','present'=>'present','late'=>'late','absent'=>'absent','sick'=>'sick','excused'=>'excused','percent'=>'percent']);
+    echo linkTo('reports', 'reports', ['dashboard'=>1] + $filters) . '</section>';
 }
 
 function reportPage(string $p, array $u): void
@@ -233,6 +279,7 @@ function reportPage(string $p, array $u): void
     }
     if ($p === 'dashboard') {
         dashboardCards($u, $where, $args, $c, $filters);
+        dashboardPeriods($u, $filters, $where, $args);
         if ($u['role_id'] === 'admin') {
             require ROOT . '/app/views/admin/dashboard.php';
         }

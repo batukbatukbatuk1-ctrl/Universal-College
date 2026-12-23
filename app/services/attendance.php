@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/timetable.php';
 const STATUSES = ['present', 'absent', 'late', 'excused', 'sick', 'unrecorded'];
+const STATUS_MARKS = ['present' => 'И', 'late' => 'Х', 'absent' => 'Т', 'sick' => 'Ө', 'excused' => 'Ч'];
 const ASSIGN_JOIN = ' FROM teacher_assignments a JOIN `groups` g ON g.id=a.group_id JOIN subjects sub ON sub.id=a.subject_id JOIN users teacher ON teacher.id=a.teacher_id JOIN semesters sem ON sem.id=a.semester_id ';
 function scopeSQL(array $u): array
 {
@@ -30,6 +31,9 @@ function openLesson(array $u): int
         if ($id) {
             return (int) $id;
         }
+        if (!one('SELECT active FROM teacher_assignments WHERE id=?', [$aid])) {
+            reject('locked');
+        }
         if (one('SELECT 1 FROM timetable WHERE assignment_id=?', [$aid]) &&
             !one('SELECT 1 FROM timetable WHERE assignment_id=? AND weekday_no=WEEKDAY(?)+1 AND period_id=?',
                 [$aid, $day, $period])) {
@@ -48,7 +52,7 @@ function lesson(int $id, array $u, bool $lock = false): array
 {
     [$scope, $params] = scopeSQL($u);
     $r = query(
-        'SELECT l.*,g.name group_name,sub.name subject_name,teacher.name teacher_name' .
+        'SELECT l.*,a.active assignment_active,g.name group_name,sub.name subject_name,teacher.name teacher_name' .
             ASSIGN_JOIN .
             " JOIN lessons l ON l.assignment_id=a.id WHERE l.id=? AND $scope" .
             ($lock ? ' FOR UPDATE' : ''),
@@ -64,6 +68,9 @@ function saveLesson(array $u): void
     permit('record');
     transaction(function () use ($u) {
         $l = lesson((int) post('lesson_id'), $u, true);
+        if (!$l['assignment_active'] && $u['role_id'] === 'teacher') {
+            reject('denied');
+        }
         if ((int) $l['version'] !== (int) post('version')) {
             reject('conflict');
         }
@@ -117,6 +124,31 @@ function saveLesson(array $u): void
         audit('lesson:' . $l['id']);
     });
 }
+function quickAttendance(array $u): never
+{
+    $id = (int) post('attendance_id');
+    $status = post('chosen_status');
+    if (!isset(STATUS_MARKS[$status]) && $status !== 'unrecorded') {
+        reject();
+    }
+    // Reuse the normal save path and its version, permission and history checks.
+    $_POST['status'] = [$id => $status];
+    $_POST['comment'] = [$id => $_POST['row_comment'] ?? ''];
+    unset($_POST['finalize'], $_POST['all_present']);
+    saveLesson($u);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['version' => (int) post('version') + 1, 'message' => t('saved')]);
+    exit();
+}
+
+function attendanceMarks(): void
+{
+    echo '<div class="attendance-legend">';
+    foreach (STATUS_MARKS as $status => $mark) {
+        echo '<span><b class="status-mark status-' . $status . '">' . $mark . '</b> ' . label($status) . '</span>';
+    }
+    echo '</div>';
+}
 function attendancePage(array $u): void
 {
     [$scope, $params] = scopeSQL($u);
@@ -135,7 +167,7 @@ function attendancePage(array $u): void
         echo '<div id="attendance-search-results">';
         if ($assignmentSearch !== '') {
             $groupScope = $u['role_id'] === 'teacher'
-                ? ' AND EXISTS (SELECT 1 FROM teacher_assignments a WHERE a.group_id=g.id AND a.teacher_id=?)'
+                ? ' AND EXISTS (SELECT 1 FROM teacher_assignments a WHERE a.active=1 AND a.group_id=g.id AND a.teacher_id=?)'
                 : '';
             $matchedGroups = query(
                 "SELECT g.id, g.name FROM `groups` g WHERE g.active=1
@@ -154,14 +186,15 @@ function attendancePage(array $u): void
                     e($group['name']) . '</a>';
             }
         }
+        $selectedAssignment = filter_var($_GET['assignment_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         $assignments = query(
             "SELECT a.id, CONCAT(g.name,' · ',sub.name,' · ',teacher.name,' · ',sem.name)" . ASSIGN_JOIN .
-                "WHERE $scope AND g.active=1 AND " .
-                ($groupId
+                "WHERE $scope AND a.active=1 AND g.active=1 AND " .
+                ($selectedAssignment ? 'a.id=?' : ($groupId
                     ? 'g.id=?'
-                    : "(g.name LIKE ? ESCAPE '!' OR sub.name LIKE ? ESCAPE '!' OR teacher.name LIKE ? ESCAPE '!' OR a.id=?)") .
+                    : "(g.name LIKE ? ESCAPE '!' OR sub.name LIKE ? ESCAPE '!' OR teacher.name LIKE ? ESCAPE '!' OR a.id=?)")) .
                 ' ORDER BY g.name,a.id LIMIT 100',
-            [...$params, ...($groupId ? [$groupId] : [$prefix, $pattern, $pattern, (int) $assignmentSearch])],
+            [...$params, ...($selectedAssignment ? [$selectedAssignment] : ($groupId ? [$groupId] : [$prefix, $pattern, $pattern, (int) $assignmentSearch]))],
         )->fetchAll(PDO::FETCH_KEY_PAIR);
         if (!$assignments) {
             echo '<p>' . label('attendance_no_assignments') . '</p>';
@@ -205,10 +238,11 @@ function attendancePage(array $u): void
             "SELECT r.*,s.code,s.name FROM attendance r JOIN students s ON s.id=r.student_id WHERE lesson_id=? AND (name LIKE ? OR code LIKE ?) AND (?='' OR status=?) ORDER BY s.name,s.id LIMIT 41 OFFSET $offset",
             [$id, $term, $term, $status, $status],
         )->fetchAll();
-        if (!allowed('record')) {
-            grid($rows, ['code' => 'code', 'name' => 'name', 'status' => 'status', 'comment' => 'comment']);
+        if (!allowed('record') || (!$l['assignment_active'] && $u['role_id'] === 'teacher')) {
+            grid(array_slice($rows, 0, 40), ['code' => 'code', 'name' => 'name', 'status' => 'status', 'comment' => 'comment']);
         } else {
-            form('save_lesson');
+            form('save_lesson', 'class="attendance-roster" data-quick-attendance data-save-error="' . label('quick_save_error') .
+                '" data-reason-required="' . label('reason_required') . '"');
             hidden('lesson_id', $id);
             hidden('version', $l['version']);
             echo '<div class="scroll"><table><thead><tr>';
@@ -222,21 +256,15 @@ function attendancePage(array $u): void
                     e($r['code']) .
                     '</td><td>' .
                     e($r['name']) .
-                    '</td><td><select aria-label="' .
-                    label('status') .
-                    '" name="status[' .
-                    $rid .
-                    ']">';
+                    '</td><td><div class="status-picker" data-attendance-id="' . $rid . '">';
                 foreach (STATUSES as $s) {
-                    echo '<option value="' .
-                        $s .
-                        '" ' .
-                        ($r['status'] === $s ? 'selected' : '') .
-                        '>' .
-                        label($s) .
-                        '</option>';
+                    echo '<label class="status-mark status-' . $s . '" title="' . label($s) . '">' .
+                        '<input type="radio" name="status[' . $rid . ']" value="' . $s . '" aria-label="' .
+                        e($r['name']) . ' · ' . label($s) . '"' .
+                        ($r['status'] === $s ? ' checked' : '') . '><span>' . (STATUS_MARKS[$s] ?? '—') .
+                        '</span></label>';
                 }
-                echo '</select></td><td><input aria-label="' .
+                echo '</div></td><td><input aria-label="' .
                     label('comment') .
                     '" name="comment[' .
                     $rid .
@@ -257,6 +285,8 @@ function attendancePage(array $u): void
                 label('all_present') .
                 '</button></div></form>';
         }
+        attendanceMarks();
+        echo '<p data-attendance-feedback role="status" aria-live="polite"></p>';
         pager(count($rows) > 40);
         echo '</section>';
         return;

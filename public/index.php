@@ -108,6 +108,11 @@ try {
             default => 422,
         },
     );
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'quick_attendance') {
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['message' => t($key)], JSON_UNESCAPED_UNICODE);
+        exit();
+    }
     $back = in_array($p, ['callback', 'reset']) ? 'login' : $p;
     $body =
         '<main class="authcard">' .

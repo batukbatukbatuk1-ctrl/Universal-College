@@ -73,15 +73,18 @@ foreach (['present','absent','late'] as $status) {
 }
 $den = one("SELECT COUNT(*)" . $base . " AND r.status IN ('present','late','absent')", $args);
 $expectedCards[] = round(100*array_sum($expected)/$den, 1) . '%';
-verifySchedule($cards[1] == $expectedCards, 'eight dashboard metrics');
+foreach (['sick','excused'] as $status) {
+    $expectedCards[] = one('SELECT COUNT(DISTINCT r.student_id)' . $base . ' AND r.status=?', [...$args,$status]);
+}
+verifySchedule($cards[1] == $expectedCards, 'ten dashboard metrics');
 preg_match_all('/class="card-details" href="([^"]+)"/', $html, $links);
-$destinations = ['students', 'teachers', 'groups', 'subjects', 'reports', 'reports', 'reports', 'analytics'];
-verifySchedule(count($links[1]) === count($destinations), 'eight dashboard links');
+$destinations = ['students', 'teachers', 'groups', 'subjects', 'reports', 'reports', 'reports', 'analytics', 'reports', 'reports'];
+verifySchedule(count($links[1]) === count($destinations), 'ten dashboard links');
 foreach ($links[1] as $index => $href) {
     parse_str(parse_url(html_entity_decode($href), PHP_URL_QUERY), $params);
     $expected = ['p' => $destinations[$index], 'dashboard' => 1] + dashboardParams();
     if ($destinations[$index] === 'reports') {
-        $expected['status'] = ['present', 'absent', 'late'][$index - 4];
+        $expected['status'] = [4=>'present',5=>'absent',6=>'late',8=>'sick',9=>'excused'][$index];
     }
     verifySchedule($params == $expected, 'dashboard link and filters ' . ($index + 1));
 }

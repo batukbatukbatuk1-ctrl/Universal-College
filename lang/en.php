@@ -253,6 +253,13 @@ return [
     'view_details' => 'View details',
     'back_dashboard' => '← Back to dashboard',
     'attendance_rows' => 'Attendance records',
+    'quick_save_error' => 'Attendance was not saved. Check the reason, permissions and connection, then refresh.',
+    'archive_assignment' => 'Remove assignment',
+    'archive_assignment_confirm' => 'Deactivate this assignment? Historical attendance will be retained.',
+    'attendance_periods' => 'Today, week, month and term attendance',
+    'group_attendance' => 'Attendance by group',
+    'today_attendance' => 'Today',
+    'group_attendance_units' => 'Group status totals count attendance records by lesson period.',
     'sample_data' => 'Includes sample attendance',
     'daily_count' => 'Daily attendance · Present and late records',
 ];

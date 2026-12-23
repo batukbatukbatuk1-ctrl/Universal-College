@@ -157,6 +157,62 @@ if (attendanceSearch && attendanceResults) {
     }, 200);
   });
 }
+const attendanceRoster = document.querySelector('[data-quick-attendance]');
+if (attendanceRoster) {
+  const feedback = document.querySelector('[data-attendance-feedback]');
+  let saving = false;
+  for (const radio of attendanceRoster.querySelectorAll('.status-picker input')) {
+    radio.dataset.saved = String(radio.checked);
+  }
+  attendanceRoster.addEventListener('submit', event => {
+    if (saving) event.preventDefault();
+  });
+  attendanceRoster.addEventListener('change', async event => {
+    const radio = event.target;
+    const picker = radio.closest('.status-picker');
+    if (!picker || saving) return;
+    const fields = attendanceRoster.elements;
+    if (fields.reason && !fields.reason.value.trim()) {
+      feedback.textContent = attendanceRoster.dataset.reasonRequired;
+      fields.reason.reportValidity();
+      fields.reason.focus();
+      return;
+    }
+    const id = picker.dataset.attendanceId;
+    const data = new FormData();
+    for (const key of ['csrf', 'lesson_id', 'version', 'reason']) {
+      if (fields[key]) data.set(key, fields[key].value);
+    }
+    data.set('action', 'quick_attendance');
+    data.set('attendance_id', id);
+    data.set('chosen_status', radio.value);
+    data.set('row_comment', fields.namedItem('comment[' + id + ']').value);
+    saving = true;
+    const controls = [...attendanceRoster.querySelectorAll('button, .status-picker input')];
+    controls.forEach(control => control.disabled = true);
+    try {
+      const response = await fetch(location.href, { method: 'POST', body: data });
+      if (!response.headers.get('content-type')?.includes('application/json')) {
+        throw new Error('Save failed');
+      }
+      const result = await response.json();
+      if (!response.ok) {
+        feedback.textContent = result.message;
+        picker.querySelectorAll('input').forEach(input => input.checked = input.dataset.saved === 'true');
+        return;
+      }
+      fields.version.value = result.version;
+      picker.querySelectorAll('input').forEach(input => input.dataset.saved = String(input.checked));
+      feedback.textContent = result.message;
+    } catch {
+      picker.querySelectorAll('input').forEach(input => input.checked = input.dataset.saved === 'true');
+      feedback.textContent = attendanceRoster.dataset.saveError;
+    } finally {
+      saving = false;
+      controls.forEach(control => control.disabled = false);
+    }
+  });
+}
 const historyForm = document.querySelector('.history-filters');
 const historyResults = document.getElementById('history-results');
 if (historyForm && historyResults) {
@@ -246,4 +302,46 @@ for (const canvas of document.querySelectorAll('[data-chart]')) {
       }),
     },
   });
+}
+if (document.querySelector('.dashboard')) {
+  let refreshing = false;
+  async function refreshDashboard() {
+    if (refreshing || document.hidden || document.activeElement?.closest('.dashboard form, .dashboard .cards')) return;
+    refreshing = true;
+    try {
+      const response = await fetch(location.href, { cache: 'no-store' });
+      if (!response.ok || response.redirected) return;
+      const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+      for (const selector of ['.dashboard .cards', '[data-dashboard-periods]']) {
+        const current = document.querySelector(selector);
+        const latest = page.querySelector(selector);
+        if (current && latest && current.innerHTML !== latest.innerHTML && !current.contains(document.activeElement)) {
+          current.replaceChildren(...latest.childNodes);
+        }
+      }
+      const canvases = page.querySelectorAll('.dashboard [data-chart]');
+      document.querySelectorAll('.dashboard [data-chart]').forEach((canvas, index) => {
+        const latest = canvases[index];
+        const graph = Chart.getChart(canvas);
+        if (!latest || !graph || latest.dataset.chart === canvas.dataset.chart) return;
+        const data = JSON.parse(latest.dataset.chart);
+        canvas.dataset.chart = latest.dataset.chart;
+        canvas.setAttribute('aria-label', latest.getAttribute('aria-label'));
+        graph.data.labels = Object.keys(data);
+        graph.data.datasets[0].data = Object.values(data);
+        graph.update();
+        if (canvas.dataset.kind === 'doughnut') {
+          const chips = canvas.closest('.dashboard-chart')?.querySelectorAll('.chip');
+          const newChips = latest.closest('.dashboard-chart')?.querySelectorAll('.chip');
+          chips?.forEach((chip, i) => { if (newChips?.[i]) chip.textContent = newChips[i].textContent; });
+        }
+      });
+    } catch {
+      // Keep the currently displayed statistics on transient connection errors.
+    } finally {
+      refreshing = false;
+    }
+  }
+  document.addEventListener('visibilitychange', refreshDashboard);
+  setInterval(refreshDashboard, 30000);
 }

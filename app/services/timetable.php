@@ -21,13 +21,13 @@ function addSlot(int $assignment, int $weekday, int $period, string $start, stri
         reject();
     }
     $row = query('SELECT a.teacher_id,a.group_id,sem.starts,sem.ends' . ASSIGN_JOIN .
-        'WHERE a.id=? FOR UPDATE', [$assignment])->fetch();
+        'WHERE a.id=? AND a.active=1 FOR UPDATE', [$assignment])->fetch();
     if (!$row) {
         reject();
     }
     $clash = query('SELECT a.teacher_id FROM timetable t JOIN teacher_assignments a ON a.id=t.assignment_id
         JOIN semesters sem ON sem.id=a.semester_id
-        WHERE (a.teacher_id=? OR a.group_id=?) AND sem.starts<=? AND sem.ends>=?
+        WHERE a.active=1 AND (a.teacher_id=? OR a.group_id=?) AND sem.starts<=? AND sem.ends>=?
         AND t.weekday_no=? AND (t.period_id=? OR (t.start_time<? AND t.end_time>?))
         ORDER BY (a.teacher_id=?) DESC LIMIT 1 FOR UPDATE',
         [$row['teacher_id'], $row['group_id'], $row['ends'], $row['starts'], $weekday,
@@ -43,12 +43,16 @@ function addSlot(int $assignment, int $weekday, int $period, string $start, stri
 function timetablePanel(array $user): void
 {
     [$scope, $args] = scopeSQL($user);
+    if (isset($_GET['teacher_id'])) {
+        $scope .= ' AND a.teacher_id=?';
+        $args[] = (int) $_GET['teacher_id'];
+    }
     echo '<details class="panel" open><summary>' . label('timetable') . '</summary>';
     if (allowed('manage')) {
         echo '<details><summary>' . label('add') . '</summary>';
         form('add_slot', 'class="formgrid"');
         $options = query("SELECT a.id,CONCAT(g.name,' · ',sub.name,' · ',teacher.name,' · ',sem.name)" .
-            ASSIGN_JOIN . "WHERE g.active=1 AND teacher.active=1 AND $scope ORDER BY g.name,sub.name", $args);
+            ASSIGN_JOIN . "WHERE a.active=1 AND g.active=1 AND teacher.active=1 AND $scope ORDER BY g.name,sub.name", $args);
         selectBox('assignment_id', $options->fetchAll(PDO::FETCH_KEY_PAIR));
         selectBox('weekday_no', WEEKDAYS, 1, true);
         selectBox('period_id', query(LOOKUPS['period_id'])->fetchAll(PDO::FETCH_KEY_PAIR));
@@ -60,7 +64,7 @@ function timetablePanel(array $user): void
     $slots = query('SELECT g.name group_id,sub.name subject_id,teacher.name teacher_id,sem.name semester_id,
         t.weekday_no,lp.name period_id,LEFT(t.start_time,5) start_time,LEFT(t.end_time,5) end_time' .
         ASSIGN_JOIN . ' JOIN timetable t ON t.assignment_id=a.id JOIN lesson_periods lp ON lp.id=t.period_id ' .
-        "WHERE $scope ORDER BY t.weekday_no,t.start_time,g.name", $args);
+        "WHERE a.active=1 AND $scope ORDER BY t.weekday_no,t.start_time,g.name", $args);
     $fields = ['group_id','subject_id','teacher_id','weekday_no','period_id','start_time','end_time','semester_id'];
     echo '<div class="scroll"><table><thead><tr>';
     foreach ($fields as $key) {

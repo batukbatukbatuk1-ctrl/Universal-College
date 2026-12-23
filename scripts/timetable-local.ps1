@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('migrate','seed','check')]
+    [ValidateSet('migrate','assignments','seed','check')]
     [string]$Action
 )
 $ErrorActionPreference = 'Stop'
@@ -10,6 +10,7 @@ if ($settings.APP_ENV -ne 'test' -or $settings.DB_DATABASE -ne 'attendance_test'
 }
 $files = @{
     migrate = 'database/migrate_timetable.php'
+    assignments = 'database/migrate_assignments.php'
     seed = 'database/seeders/timetable.php'
     check = 'tests/timetable.php'
 }

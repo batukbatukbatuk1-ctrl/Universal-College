@@ -124,11 +124,58 @@ function saveEntity(string $p, int $id, array $data): int
     ) {
         reject();
     }
-    if ($id) {
-        if ($p === 'assignments' && (one('SELECT 1 FROM lessons WHERE assignment_id=? LIMIT 1', [$id]) ||
-            one('SELECT 1 FROM timetable WHERE assignment_id=? LIMIT 1', [$id]))) {
+    $replacementSlots = [];
+    if ($p === 'assignments') {
+        if (!one("SELECT 1 FROM teachers t JOIN users u ON u.id=t.id
+            JOIN `groups` g ON g.id=? WHERE t.id=? AND u.active=1 AND u.role_id='teacher' AND g.active=1",
+            [$values['group_id'], $values['teacher_id']])) {
+            reject();
+        }
+        $existing = $id ? query('SELECT * FROM teacher_assignments WHERE id=? FOR UPDATE', [$id])->fetch() : null;
+        if ($id && !$existing) {
+            reject('missing');
+        }
+        if ($existing && !$existing['active']) {
             reject('locked');
         }
+        if ($existing && (one('SELECT 1 FROM lessons WHERE assignment_id=? LIMIT 1', [$id]) ||
+            one('SELECT 1 FROM timetable WHERE assignment_id=? LIMIT 1', [$id]))) {
+            foreach ($values as $key => $value) {
+                if ($existing[$key] != $value) {
+                    $replacementSlots = query('SELECT weekday_no,period_id,LEFT(start_time,5) AS starts,
+                        LEFT(end_time,5) AS ends FROM timetable WHERE assignment_id=?', [$id])->fetchAll();
+                    archiveAssignment($id);
+                    $id = 0;
+                    break;
+                }
+            }
+        }
+        if (!$id) {
+            $prior = query('SELECT id,active FROM teacher_assignments WHERE teacher_id=? AND group_id=? AND subject_id=? AND semester_id=? FOR UPDATE',
+                array_values($values))->fetch();
+            if ($prior && !$prior['active']) {
+                if (one('SELECT 1 FROM timetable old_slot JOIN teacher_assignments old_a ON old_a.id=old_slot.assignment_id
+                    JOIN semesters old_sem ON old_sem.id=old_a.semester_id JOIN timetable new_slot ON
+                    new_slot.weekday_no=old_slot.weekday_no AND (new_slot.period_id=old_slot.period_id OR
+                    (new_slot.start_time<old_slot.end_time AND new_slot.end_time>old_slot.start_time))
+                    JOIN teacher_assignments new_a ON new_a.id=new_slot.assignment_id
+                    JOIN semesters new_sem ON new_sem.id=new_a.semester_id WHERE old_a.id=? AND new_a.active=1
+                    AND (old_a.teacher_id=new_a.teacher_id OR old_a.group_id=new_a.group_id)
+                    AND new_sem.starts<=old_sem.ends AND new_sem.ends>=old_sem.starts LIMIT 1 FOR UPDATE', [$prior['id']])) {
+                    reject('teacher_overlap');
+                }
+                query('UPDATE teacher_assignments SET active=1 WHERE id=?', [$prior['id']]);
+                if (!one('SELECT 1 FROM timetable WHERE assignment_id=? LIMIT 1', [$prior['id']])) {
+                    foreach ($replacementSlots as $slot) {
+                        addSlot((int)$prior['id'], (int)$slot['weekday_no'], (int)$slot['period_id'], $slot['starts'], $slot['ends']);
+                    }
+                }
+                audit('restore:assignments:' . $prior['id']);
+                return (int) $prior['id'];
+            }
+        }
+    }
+    if ($id) {
         if ($table === 'users' && one('SELECT email FROM users WHERE id=?', [$id]) !== $values['email']) {
             query('DELETE FROM google_accounts WHERE user_id=?', [$id]);
             query('DELETE FROM password_reset_tokens WHERE user_id=?', [$id]);
@@ -149,6 +196,11 @@ function saveEntity(string $p, int $id, array $data): int
         $marks = implode(',', array_fill(0, count($values), '?'));
         query("INSERT INTO $table($keys) VALUES($marks)", array_values($values));
         $id = (int) db()->lastInsertId();
+        if ($p === 'assignments') {
+            foreach ($replacementSlots as $slot) {
+                addSlot($id, (int) $slot['weekday_no'], (int) $slot['period_id'], $slot['starts'], $slot['ends']);
+            }
+        }
     }
     if ($p === 'students') {
         query('INSERT INTO enrollments VALUES(?,?) ON DUPLICATE KEY UPDATE group_id=VALUES(group_id)', [
@@ -169,6 +221,15 @@ function saveEntity(string $p, int $id, array $data): int
     audit("save:$p:$id");
     return $id;
 }
+function archiveAssignment(int $id): void
+{
+    permit('manage');
+    if (!one('SELECT id FROM teacher_assignments WHERE id=? AND active=1 FOR UPDATE', [$id])) {
+        reject('missing');
+    }
+    query('UPDATE teacher_assignments SET active=0 WHERE id=?', [$id]);
+    audit('archive:assignments:' . $id);
+}
 function catalogSelect(string $p): string
 {
     return match ($p) {
@@ -177,7 +238,13 @@ function catalogSelect(string $p): string
             EXISTS(SELECT 1 FROM approved_accounts a WHERE a.user_id=x.id) google_ok,
             (SELECT GROUP_CONCAT(DISTINCT sub.name ORDER BY sub.name SEPARATOR ', ')
              FROM teacher_assignments ta JOIN subjects sub ON sub.id=ta.subject_id
-             WHERE ta.teacher_id=x.id) subjects FROM users x",
+             WHERE ta.teacher_id=x.id AND ta.active=1) subjects,
+            (SELECT GROUP_CONCAT(DISTINCT g.name ORDER BY g.name SEPARATOR ', ')
+             FROM teacher_assignments ta JOIN `groups` g ON g.id=ta.group_id
+             WHERE ta.teacher_id=x.id AND ta.active=1) AS `groups` FROM users x",
+        'assignments' => 'SELECT x.*,teacher.name teacher_name,g.name group_name,sub.name subject_name,sem.name semester_name
+            FROM teacher_assignments x JOIN users teacher ON teacher.id=x.teacher_id JOIN `groups` g ON g.id=x.group_id
+            JOIN subjects sub ON sub.id=x.subject_id JOIN semesters sem ON sem.id=x.semester_id',
         'users'
             => 'SELECT x.id,x.name,x.email,x.username,x.role_id,x.active,EXISTS(SELECT 1 FROM approved_accounts a WHERE a.user_id=x.id) google_ok FROM users x',
         default => 'SELECT x.* FROM ' . catalogTable($p) . ' x',
@@ -195,6 +262,17 @@ function catalogPage(string $p, array $u): void
     $params = [];
     if ($p === 'teachers') {
         $where[] = "x.role_id='teacher'";
+    }
+    if ($p === 'assignments') {
+        $where[] = 'x.active=1';
+        if (isset($_GET['teacher_id'])) {
+            $where[] = 'x.teacher_id=?';
+            $params[] = (int) $_GET['teacher_id'];
+        }
+    }
+    if ($p === 'students' && isset($_GET['group_id']) && !isset($_GET['dashboard'])) {
+        $where[] = 'en.group_id=?';
+        $params[] = (int) $_GET['group_id'];
     }
     $dashboardFilters = [];
     if (isset($_GET['dashboard']) && in_array($p, ['students', 'teachers', 'groups', 'subjects'], true)) {
@@ -214,7 +292,7 @@ function catalogPage(string $p, array $u): void
                 'subjects' => 'a.subject_id=x.id',
             };
             $where[] = 'EXISTS(SELECT 1' . ASSIGN_JOIN .
-                "WHERE $scope AND g.active=1 AND teacher.active=1 AND $relation)";
+                "WHERE $scope AND a.active=1 AND g.active=1 AND teacher.active=1 AND $relation)";
         }
     } elseif ($u['role_id'] === 'teacher') {
         $col = match ($p) {
@@ -224,7 +302,7 @@ function catalogPage(string $p, array $u): void
             'assignments' => 'a.id=x.id',
             default => 'a.teacher_id=x.id',
         };
-        $where[] = "EXISTS(SELECT 1 FROM teacher_assignments a WHERE a.teacher_id=? AND $col)";
+        $where[] = "EXISTS(SELECT 1 FROM teacher_assignments a WHERE a.active=1 AND a.teacher_id=? AND $col)";
         $params[] = $u['id'];
     }
     if ($p === 'groups') {
@@ -289,9 +367,20 @@ function catalogPage(string $p, array $u): void
         echo '</form></details>';
     }
     panel($p);
-    filterForm($p, $dashboardFilters);
+    if ($p === 'students' && isset($_GET['group_id']) && !isset($_GET['dashboard']) && allowed('record')) {
+        echo '<p>' . linkTo('attendance', 'open_lesson', ['attendance_group' => (int) $_GET['group_id']]) . '</p>';
+    }
+    $listFilters = $dashboardFilters;
+    if ($p === 'assignments' && isset($_GET['teacher_id'])) {
+        $listFilters['teacher_id'] = (int) $_GET['teacher_id'];
+    }
+    if ($p === 'students' && isset($_GET['group_id'])) {
+        $listFilters['group_id'] = (int) $_GET['group_id'];
+    }
+    filterForm($p, $listFilters);
     if ($p === 'teachers') {
         $cols[] = 'subjects';
+        $cols[] = 'groups';
     }
     $offset = (pageNum() - 1) * 40;
     $rows = query(
@@ -300,7 +389,10 @@ function catalogPage(string $p, array $u): void
     )->fetchAll();
     echo '<div class="scroll"><table><thead><tr><th>ID</th>';
     foreach ($cols as $k) {
-        echo '<th>' . label($k) . '</th>';
+        echo '<th>' . label($p === 'assignments' && $k === 'group_id' ? 'groups' : $k) . '</th>';
+    }
+    if ($p === 'assignments') {
+        echo '<th>' . label('attendance') . '</th>';
     }
     echo '</tr></thead><tbody>';
     foreach (array_slice($rows, 0, 40) as $row) {
@@ -310,6 +402,17 @@ function catalogPage(string $p, array $u): void
                 : e($row['id'])) .
             '</td>';
         foreach ($cols as $k) {
+            if ($p === 'teachers' && $k === 'name') {
+                echo '<td><a href="' . e(url('assignments', ['teacher_id' => $row['id']])) . '">' . e($row[$k]) . '</a></td>';
+                continue;
+            }
+            if ($p === 'assignments') {
+                $name = $row[str_replace('_id', '_name', $k)];
+                echo '<td>' . ($k === 'group_id'
+                    ? '<a href="' . e(url('students', ['group_id' => $row[$k]])) . '">' . e($name) . '</a>'
+                    : e($name)) . '</td>';
+                continue;
+            }
             echo '<td>' .
                 (in_array($k, ['active', 'google_ok'])
                     ? label($row[$k] ? 'yes' : 'no')
@@ -317,6 +420,19 @@ function catalogPage(string $p, array $u): void
                         ? label($row[$k])
                         : e($row[$k]))) .
                 '</td>';
+        }
+        if ($p === 'assignments') {
+            echo '<td>';
+            if (allowed('record')) {
+                echo linkTo('attendance', 'open_lesson', ['assignment_id' => $row['id']]);
+            }
+            if ($admin) {
+                form('archive_assignment');
+                hidden('id', $row['id']);
+                echo '<button type="submit" data-confirm="' . label('archive_assignment_confirm') . '">' .
+                    label('archive_assignment') . '</button></form>';
+            }
+            echo '</td>';
         }
         echo '</tr>';
     }

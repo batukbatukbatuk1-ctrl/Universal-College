@@ -1,0 +1,1 @@
+ALTER TABLE teacher_assignments ADD COLUMN active BOOLEAN NOT NULL DEFAULT 1;
