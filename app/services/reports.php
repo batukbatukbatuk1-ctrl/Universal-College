@@ -250,14 +250,12 @@ function dashboardPeriods(array $u, array $filters, string $where, array $args):
     }
     grid($rows, ['period'=>'range','present'=>'present','late'=>'late','absent'=>'absent','sick'=>'sick','excused'=>'excused','percent'=>'percent']);
     echo '<h2>' . label('group_attendance') . '</h2><p>' . label('group_attendance_units') . '</p>';
-    $groups = query("SELECT g.name group_name,SUM(r.status='present') present,SUM(r.status='late') late,
-        SUM(r.status='absent') absent,SUM(r.status='sick') sick,SUM(r.status='excused') excused" .
-        REPORT_JOIN . "WHERE $where GROUP BY g.id,g.name ORDER BY g.name", $args)->fetchAll();
-    foreach ($groups as &$group) {
-        $group['percent'] = pct($group);
-    }
-    unset($group);
-    grid($groups, ['group_name'=>'groups','present'=>'present','late'=>'late','absent'=>'absent','sick'=>'sick','excused'=>'excused','percent'=>'percent']);
+    listing("SELECT g.name group_name,SUM(r.status='present') present,SUM(r.status='late') late,
+        SUM(r.status='absent') absent,SUM(r.status='sick') sick,SUM(r.status='excused') excused,
+        COALESCE(CONCAT(ROUND(100*SUM(r.status IN ('present','late'))/
+            NULLIF(SUM(r.status IN ('present','late','absent')),0),1),'%'),'—') percent" .
+        REPORT_JOIN . "WHERE $where GROUP BY g.id,g.name ORDER BY g.name", $args,
+        ['group_name'=>'groups','present'=>'present','late'=>'late','absent'=>'absent','sick'=>'sick','excused'=>'excused','percent'=>'percent']);
     echo linkTo('reports', 'reports', ['dashboard'=>1] + $filters) . '</section>';
 }
 
@@ -300,7 +298,7 @@ function reportPage(string $p, array $u): void
         }
         chart('doughnut', array_combine(array_map('t', array_keys($c)), array_values($c)));
         foreach ($c as $k => $v) {
-            echo '<span class="chip">' . label($k) . ' ' . e($v) . '</span>';
+            echo '<span class="chip data-badge badge-' . $k . '">' . label($k) . ' ' . e($v) . '</span>';
         }
         echo $panelEnd;
         if ($collapsible) {

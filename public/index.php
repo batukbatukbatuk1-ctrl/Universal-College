@@ -58,6 +58,10 @@ try {
         permit('report');
         exportReport($p, $user);
     }
+    if ($p === 'teachers_export') {
+        permit('manage');
+        exportTeachers($user);
+    }
     if ($p === 'template') {
         permit('manage');
         $entity = $_GET['entity'] ?? '';
@@ -115,7 +119,7 @@ try {
     }
     $back = in_array($p, ['callback', 'reset']) ? 'login' : $p;
     $body =
-        '<main class="authcard">' .
+        '<main class="authcard error-state" role="alert">' .
         brand(true) .
         '<h1>' .
         label($key) .
@@ -124,7 +128,7 @@ try {
         '</main>';
 }
 $lang = ($_SESSION['lang'] ?? envv('APP_LOCALE', 'mn')) === 'en' ? 'en' : 'mn';
-?><!doctype html><html lang="<?= e($lang) ?>" style="<?= e($colorStyle ?? '') ?>" data-theme="<?= e(
+?><!doctype html><html lang="<?= e($lang) ?>" data-confirm-title="<?= label('confirm_action') ?>" data-confirm-button="<?= label('confirm_button') ?>" data-cancel="<?= label('cancel') ?>" data-select-search="<?= label('select_search') ?>" data-loading="<?= label('loading') ?>" data-sort-label="<?= label('sort') ?>" data-apply-label="<?= label('apply') ?>" data-validation-required="<?= label('validation_required') ?>" data-validation-email="<?= label('validation_email') ?>" data-validation-invalid="<?= label('invalid') ?>" style="<?= e($colorStyle ?? '') ?>" data-theme="<?= e(
     $_SESSION['theme'] ?? 'system',
 ) ?>"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><?= label(
     'app_title',

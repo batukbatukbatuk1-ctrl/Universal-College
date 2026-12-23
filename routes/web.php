@@ -31,10 +31,20 @@ function dispatchPost(string $action, ?array $user): never
             transaction(fn() => archiveAssignment((int) post('id')));
             return 'assignments';
         })(),
+        'set_active' => (function () {
+            $entity = post('entity');
+            $active = post('active');
+            if (!in_array($active,['0','1'],true)) {
+                reject();
+            }
+            transaction(fn() => setCatalogActive($entity,(int)post('id'),$active === '1'));
+            return $entity;
+        })(),
         'save_lesson' => (function () use ($user) {
             saveLesson($user);
             $_SESSION['flash'] = 'saved';
-            go('attendance', ['lesson' => (int) post('lesson_id')]);
+            go('attendance', ['lesson' => (int) post('lesson_id')] +
+                array_intersect_key(queryParameters(),array_flip(['search','status','page','per_page','sort','dir'])));
         })(),
         'preview' => (function () {
             permit('manage');
@@ -89,7 +99,8 @@ function dispatchPost(string $action, ?array $user): never
         default => reject(),
     };
     $_SESSION['flash'] = 'saved';
-    go($page);
+    go($page, in_array($action,['entity','set_active','archive_assignment','add_slot'],true) &&
+        ($_GET['p'] ?? '') === $page ? queryParameters(['edit','add','details']) : []);
 }
 function privatePage(string $p, array $u): void
 {

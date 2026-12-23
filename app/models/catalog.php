@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../views/components/teachers.php';
 const CATALOG = [
     'groups' => ['name', 'active'],
     'subjects' => ['name', 'subject_code', 'description'],
@@ -230,10 +231,32 @@ function archiveAssignment(int $id): void
     query('UPDATE teacher_assignments SET active=0 WHERE id=?', [$id]);
     audit('archive:assignments:' . $id);
 }
+function setCatalogActive(string $entity, int $id, bool $active): void
+{
+    permit('manage');
+    if (!in_array($entity, ['users','teachers','students','groups'],true) ||
+        (in_array($entity,['users','teachers'],true) && $id === (int)($_SESSION['uid'] ?? 0))) {
+        reject('denied');
+    }
+    $table = catalogTable($entity);
+    $extra = $entity === 'teachers' ? " AND role_id='teacher'" : '';
+    $row = query("SELECT active FROM $table WHERE id=?$extra FOR UPDATE",[$id])->fetch();
+    if (!$row) {
+        reject('missing');
+    }
+    if ((bool)$row['active'] !== $active) {
+        $changes = $table === 'users' ? ',auth_version=auth_version+1,registration_pending=0' : '';
+        query("UPDATE $table SET active=?$changes WHERE id=?",[(int)$active,$id]);
+        audit("active:$entity:$id:" . (int)$active);
+        if ($active && $table === 'users') {
+            notifyUsers('approval','',[$id]);
+        }
+    }
+}
 function catalogSelect(string $p): string
 {
     return match ($p) {
-        'students' => 'SELECT x.*,en.group_id FROM students x JOIN enrollments en ON x.id=en.student_id',
+        'students' => 'SELECT x.*,en.group_id,g.name group_name FROM students x JOIN enrollments en ON x.id=en.student_id JOIN `groups` g ON g.id=en.group_id',
         'teachers' => "SELECT x.id,x.name,x.email,x.username,x.role_id,x.active,
             EXISTS(SELECT 1 FROM approved_accounts a WHERE a.user_id=x.id) google_ok,
             (SELECT GROUP_CONCAT(DISTINCT sub.name ORDER BY sub.name SEPARATOR ', ')
@@ -258,11 +281,12 @@ function catalogPage(string $p, array $u): void
     ) {
         reject('denied');
     }
+    if ($p === 'teachers') {
+        teachersPage($u);
+        return;
+    }
     $where = ['1=1'];
     $params = [];
-    if ($p === 'teachers') {
-        $where[] = "x.role_id='teacher'";
-    }
     if ($p === 'assignments') {
         $where[] = 'x.active=1';
         if (isset($_GET['teacher_id'])) {
@@ -275,7 +299,7 @@ function catalogPage(string $p, array $u): void
         $params[] = (int) $_GET['group_id'];
     }
     $dashboardFilters = [];
-    if (isset($_GET['dashboard']) && in_array($p, ['students', 'teachers', 'groups', 'subjects'], true)) {
+    if (isset($_GET['dashboard']) && in_array($p, ['students', 'groups', 'subjects'], true)) {
         permit('report');
         $dashboardFilters = dashboardParams();
         dashboardReturn($dashboardFilters);
@@ -287,7 +311,6 @@ function catalogPage(string $p, array $u): void
         if ($params) {
             $relation = match ($p) {
                 'students' => 'a.group_id=en.group_id',
-                'teachers' => 'a.teacher_id=x.id',
                 'groups' => 'a.group_id=x.id',
                 'subjects' => 'a.subject_id=x.id',
             };
@@ -309,17 +332,44 @@ function catalogPage(string $p, array $u): void
         require ROOT . '/app/views/components/groups.php';
         return;
     }
-    $term = trim($_GET['search'] ?? '');
+    $term = is_string($_GET['search'] ?? null) ? mb_substr(trim($_GET['search']),0,180) : '';
     if ($term !== '') {
-        $where[] =
-            $p === 'assignments'
-                ? 'x.id=?'
-                : ($p === 'students'
-                    ? '(x.name LIKE ? OR x.code LIKE ?)'
-                    : 'x.name LIKE ?');
-        $params[] = $p === 'assignments' ? $term : "%$term%";
-        if ($p === 'students') {
-            $params[] = "%$term%";
+        $searchColumns = match ($p) {
+            'assignments' => ['CAST(x.id AS CHAR)','teacher.name','g.name','sub.name','sem.name'],
+            'students' => ['x.name','x.code','g.name'],
+            'users' => ['x.name','x.username','x.email'],
+            'subjects' => ['x.name','x.subject_code','x.description'],
+            default => ['x.name'],
+        };
+        $pattern = '%' . strtr($term,['!'=>'!!','%'=>'!%','_'=>'!_']) . '%';
+        $where[] = '(' . implode(' OR ',array_map(fn($column)=>"$column LIKE ? ESCAPE '!'", $searchColumns)) . ')';
+        array_push($params,...array_fill(0,count($searchColumns),$pattern));
+    }
+    $options = [];
+    if (in_array($p,['students','users'],true)) {
+        $options['catalog_active'] = ['teacher_account_status',[''=>t('all'),1=>t('teacher_active'),0=>t('teacher_inactive')]];
+        $active = $_GET['catalog_active'] ?? '';
+        if (in_array($active,['0','1'],true)) {
+            $where[] = 'x.active=?';
+            $params[] = (int)$active;
+        }
+    }
+    if ($p === 'users') {
+        $options['catalog_role'] = ['role_id',[''=>t('all'),'admin'=>t('admin'),'manager'=>t('manager'),'teacher'=>t('teacher')]];
+        if (in_array($_GET['catalog_role'] ?? '', ['admin','manager','teacher'],true)) {
+            $where[] = 'x.role_id=?';
+            $params[] = $_GET['catalog_role'];
+        }
+    }
+    if ($p === 'students' && !isset($_GET['group_id'])) {
+        [$groupScope,$groupArgs] = scopeSQL($u);
+        $groupOptions = $u['role_id'] === 'teacher'
+            ? query('SELECT DISTINCT a.group_id,g.name' . ASSIGN_JOIN . "WHERE $groupScope AND a.active=1 ORDER BY g.name",$groupArgs)->fetchAll(PDO::FETCH_KEY_PAIR)
+            : query(LOOKUPS['group_id'])->fetchAll(PDO::FETCH_KEY_PAIR);
+        $options['catalog_group'] = ['groups',[''=>t('all')]+$groupOptions];
+        if (filter_var($_GET['catalog_group'] ?? '',FILTER_VALIDATE_INT,['options'=>['min_range'=>1]])) {
+            $where[] = 'en.group_id=?';
+            $params[] = (int)$_GET['catalog_group'];
         }
     }
     $admin = allowed('manage');
@@ -333,7 +383,7 @@ function catalogPage(string $p, array $u): void
         if ($id && !$row) {
             reject();
         }
-        echo '<details class="panel" ' .
+        echo '<details class="panel entity-editor" ' .
             ($id ? 'open' : '') .
             '><summary>' .
             label($id ? 'edit' : 'add') .
@@ -364,6 +414,9 @@ function catalogPage(string $p, array $u): void
             field('new_password', 'password', '', false);
         }
         button('save');
+        if ($id) {
+            echo linkTo($p,'cancel',queryParameters(['edit','details']));
+        }
         echo '</form></details>';
     }
     panel($p);
@@ -377,69 +430,92 @@ function catalogPage(string $p, array $u): void
     if ($p === 'students' && isset($_GET['group_id'])) {
         $listFilters['group_id'] = (int) $_GET['group_id'];
     }
-    filterForm($p, $listFilters);
-    if ($p === 'teachers') {
-        $cols[] = 'subjects';
-        $cols[] = 'groups';
+    filterForm($p, $listFilters,$options);
+    if (isset($_GET['details'])) {
+        $detail = query(catalogSelect($p) . ' WHERE ' . implode(' AND ', $where) . ' AND x.id=?',
+            [...$params,(int)$_GET['details']])->fetch();
+        if (!$detail) {
+            reject('missing');
+        }
+        echo '<section class="record-details" id="record-details"><h3>' . label('view_details') . '</h3><dl class="record-detail-grid">';
+        foreach ($cols as $key) {
+            $value = $detail[$key] ?? '';
+            if ($p === 'assignments') {
+                $value = $detail[str_replace('_id','_name',$key)];
+            } elseif ($key === 'group_id' && $p === 'students') {
+                $value = $detail['group_name'];
+            }
+            echo '<div><dt>' . label($key) . '</dt><dd>' . statusBadge($key,$value) . '</dd></div>';
+        }
+        echo '</dl>' . linkTo($p,'back',queryParameters(['details','edit'])) . '</section>';
     }
-    $offset = (pageNum() - 1) * 40;
+    $size = paginationSize();
+    $offset = (pageNum() - 1) * $size;
+    $sort = $_GET['sort'] ?? 'id';
+    $sort = is_string($sort) && in_array($sort,['id',...$cols],true) ? $sort : 'id';
+    $order = $sort === 'google_ok' ? 'google_ok' : ($p === 'assignments' && $sort !== 'id'
+        ? str_replace('_id','_name',$sort) : ($p === 'students' && $sort === 'group_id' ? 'g.name' : 'x.' . $sort));
+    $direction = ($_GET['dir'] ?? '') === 'asc' ? 'ASC' : 'DESC';
     $rows = query(
-        catalogSelect($p) . ' WHERE ' . implode(' AND ', $where) . " ORDER BY x.id DESC LIMIT 41 OFFSET $offset",
-        $params,
+        catalogSelect($p) . ' WHERE ' . implode(' AND ', $where) . " ORDER BY $order $direction,x.id DESC LIMIT ? OFFSET ?",
+        [...$params,$size+1,$offset],
     )->fetchAll();
-    echo '<div class="scroll"><table><thead><tr><th>ID</th>';
-    foreach ($cols as $k) {
-        echo '<th>' . label($p === 'assignments' && $k === 'group_id' ? 'groups' : $k) . '</th>';
+    $displayCols = $p === 'users' ? array_values(array_diff($cols,['email'])) : $cols;
+    echo '<div class="scroll"><table><thead><tr><th>' . tableSort('id','teacher_number') . '</th>';
+    foreach ($displayCols as $k) {
+        echo '<th>' . tableSort($k, $k === 'group_id' ? 'groups' : $k) . '</th>';
     }
-    if ($p === 'assignments') {
-        echo '<th>' . label('attendance') . '</th>';
-    }
+    echo '<th>' . label('teacher_actions') . '</th>';
     echo '</tr></thead><tbody>';
-    foreach (array_slice($rows, 0, 40) as $row) {
+    foreach (array_slice($rows, 0, $size) as $row) {
         echo '<tr><td>' .
             ($admin
-                ? '<a href="' . e(url($p, ['edit' => $row['id']])) . '">' . e($row['id']) . '</a>'
+                ? '<a href="' . e(url($p, ['edit' => $row['id']] + queryParameters(['edit','details']))) . '">' . e($row['id']) . '</a>'
                 : e($row['id'])) .
             '</td>';
-        foreach ($cols as $k) {
-            if ($p === 'teachers' && $k === 'name') {
-                echo '<td><a href="' . e(url('assignments', ['teacher_id' => $row['id']])) . '">' . e($row[$k]) . '</a></td>';
-                continue;
-            }
+        foreach ($displayCols as $k) {
             if ($p === 'assignments') {
                 $name = $row[str_replace('_id', '_name', $k)];
                 echo '<td>' . ($k === 'group_id'
-                    ? '<a href="' . e(url('students', ['group_id' => $row[$k]])) . '">' . e($name) . '</a>'
-                    : e($name)) . '</td>';
+                    ? '<a class="data-badge badge-class" href="' . e(url('students', ['group_id' => $row[$k]])) . '">' . e($name) . '</a>'
+                    : ($k === 'subject_id' ? '<span class="data-badge badge-class">' . e($name) . '</span>' : e($name))) . '</td>';
                 continue;
             }
-            echo '<td>' .
-                (in_array($k, ['active', 'google_ok'])
-                    ? label($row[$k] ? 'yes' : 'no')
-                    : ($k === 'role_id'
-                        ? label($row[$k])
-                        : e($row[$k]))) .
-                '</td>';
+            $value = $row[$k] ?? '';
+            echo '<td>' . ($k === 'name' && $p === 'users'
+                ? '<strong>' . e($value) . '</strong><small class="table-secondary">' . e($row['email']) . '</small>'
+                : ($k === 'group_id' && $p === 'students'
+                    ? '<a class="data-badge badge-class" href="' . e(url('groups',['search'=>$row['group_name']])) .
+                        '">' . e($row['group_name']) . '</a>' : statusBadge($k,$value))) . '</td>';
+        }
+        echo '<td>';
+        menuStart('catalog-menu-' . $row['id']);
+        menuLink($p,'view_details',['details'=>$row['id']]+queryParameters(['details','edit']),'view');
+        if ($admin) {
+            menuLink($p,'edit',['edit'=>$row['id']]+queryParameters(['details','edit']),'edit');
+            if (in_array($p,['users','students'],true)) {
+                activeMenuAction($p,$row);
+            }
         }
         if ($p === 'assignments') {
-            echo '<td>';
             if (allowed('record')) {
-                echo linkTo('attendance', 'open_lesson', ['assignment_id' => $row['id']]);
+                menuLink('attendance','open_lesson',['assignment_id'=>$row['id']],'attendance');
             }
             if ($admin) {
                 form('archive_assignment');
                 hidden('id', $row['id']);
-                echo '<button type="submit" data-confirm="' . label('archive_assignment_confirm') . '">' .
+                echo '<button type="submit" class="action-danger" data-confirm="' . label('archive_assignment_confirm') . '">' . sidebarIcon('minus') .
                     label('archive_assignment') . '</button></form>';
             }
-            echo '</td>';
         }
+        menuEnd();
+        echo '</td>';
         echo '</tr>';
     }
     if (!$rows) {
-        echo '<tr><td>' . label('empty') . '</td></tr>';
+        echo '<tr><td colspan="' . (count($displayCols)+2) . '">' . label('empty') . '</td></tr>';
     }
     echo '</tbody></table></div>';
-    pager(count($rows) > 40);
+    pager(count($rows) > $size,$size);
     echo '</section>';
 }

@@ -61,22 +61,11 @@ function timetablePanel(array $user): void
         button('save');
         echo '</form></details>';
     }
-    $slots = query('SELECT g.name group_id,sub.name subject_id,teacher.name teacher_id,sem.name semester_id,
+    $sql = 'SELECT g.name group_id,sub.name subject_id,teacher.name teacher_id,sem.name semester_id,
         t.weekday_no,lp.name period_id,LEFT(t.start_time,5) start_time,LEFT(t.end_time,5) end_time' .
         ASSIGN_JOIN . ' JOIN timetable t ON t.assignment_id=a.id JOIN lesson_periods lp ON lp.id=t.period_id ' .
-        "WHERE a.active=1 AND $scope ORDER BY t.weekday_no,t.start_time,g.name", $args);
-    $fields = ['group_id','subject_id','teacher_id','weekday_no','period_id','start_time','end_time','semester_id'];
-    echo '<div class="scroll"><table><thead><tr>';
-    foreach ($fields as $key) {
-        echo '<th>' . label($key) . '</th>';
-    }
-    echo '</tr></thead><tbody>';
-    foreach ($slots as $row) {
-        echo '<tr>';
-        foreach ($fields as $key) {
-            echo '<td>' . ($key === 'weekday_no' ? label(WEEKDAYS[$row[$key]]) : e($row[$key])) . '</td>';
-        }
-        echo '</tr>';
-    }
-    echo '</tbody></table></div></details>';
+        "WHERE a.active=1 AND $scope ORDER BY t.weekday_no,t.start_time,g.name";
+    listing($sql,$args,['group_id'=>'groups','subject_id'=>'subject_id','teacher_id'=>'teacher_id','weekday_no'=>'weekday_no',
+        'period_id'=>'period_id','start_time'=>'start_time','end_time'=>'end_time','semester_id'=>'semester_id']);
+    echo '</details>';
 }

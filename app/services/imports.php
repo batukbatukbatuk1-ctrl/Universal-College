@@ -143,7 +143,8 @@ function importPage(): void
     }
     echo '</div>';
     form('preview', 'enctype="multipart/form-data" class="tools"');
-    selectBox('entity', choices(array_keys(IMPORTS)), 'students', true);
+    $entity = $_GET['entity'] ?? ($_SESSION['import']['type'] ?? 'students');
+    selectBox('entity', choices(array_keys(IMPORTS)), is_string($entity) && isset(IMPORTS[$entity]) ? $entity : 'students', true);
     field('workbook', 'file');
     button('preview');
     echo '</form></section>';

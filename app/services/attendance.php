@@ -83,7 +83,7 @@ function saveLesson(array $u): void
         }
         $statuses = $_POST['status'] ?? [];
         $comments = $_POST['comment'] ?? [];
-        if (!is_array($statuses) || !is_array($comments) || count($statuses) > 40) {
+        if (!is_array($statuses) || !is_array($comments) || count($statuses) > 100) {
             reject();
         }
         foreach ($statuses as $id => $status) {
@@ -227,19 +227,35 @@ function attendancePage(array $u): void
         echo '<form class="tools" method="get">';
         hidden('p', 'attendance');
         hidden('lesson', $id);
+        hidden('per_page',paginationSize());
+        foreach (['sort','dir'] as $key) {
+            if (isset($_GET[$key]) && is_scalar($_GET[$key])) hidden($key,$_GET[$key]);
+        }
         field('search', 'search', $_GET['search'] ?? '', false);
         selectBox('status', ['' => 'all'] + choices(STATUSES), $_GET['status'] ?? '', true);
         button('filter');
         echo '</form>';
         $term = '%' . ($_GET['search'] ?? '') . '%';
         $status = $_GET['status'] ?? '';
-        $offset = (pageNum() - 1) * 40;
+        $size = paginationSize();
+        $offset = (pageNum() - 1) * $size;
+        $sort = $_GET['sort'] ?? 'name';
+        $order = match ($sort) {
+            'code' => 's.code',
+            'status' => 'r.status',
+            'comment' => 'r.comment',
+            default => 's.name',
+        };
+        $direction = ($_GET['dir'] ?? '') === 'desc' ? 'DESC' : 'ASC';
         $rows = query(
-            "SELECT r.*,s.code,s.name FROM attendance r JOIN students s ON s.id=r.student_id WHERE lesson_id=? AND (name LIKE ? OR code LIKE ?) AND (?='' OR status=?) ORDER BY s.name,s.id LIMIT 41 OFFSET $offset",
-            [$id, $term, $term, $status, $status],
+            "SELECT r.*,s.code,s.name FROM attendance r JOIN students s ON s.id=r.student_id WHERE lesson_id=? AND (name LIKE ? OR code LIKE ?) AND (?='' OR status=?) ORDER BY $order $direction,s.id LIMIT ? OFFSET ?",
+            [$id, $term, $term, $status, $status,$size+1,$offset],
         )->fetchAll();
         if (!allowed('record') || (!$l['assignment_active'] && $u['role_id'] === 'teacher')) {
-            grid(array_slice($rows, 0, 40), ['code' => 'code', 'name' => 'name', 'status' => 'status', 'comment' => 'comment']);
+            $columns = choices(['code','name','status','comment']);
+            $links = [];
+            foreach ($columns as $key) $links[$key] = tableSort($key,$key);
+            grid(array_slice($rows, 0, $size), $columns,$links);
         } else {
             form('save_lesson', 'class="attendance-roster" data-quick-attendance data-save-error="' . label('quick_save_error') .
                 '" data-reason-required="' . label('reason_required') . '"');
@@ -247,10 +263,10 @@ function attendancePage(array $u): void
             hidden('version', $l['version']);
             echo '<div class="scroll"><table><thead><tr>';
             foreach (['code', 'name', 'status', 'comment'] as $k) {
-                echo '<th>' . label($k) . '</th>';
+                echo '<th>' . tableSort($k,$k) . '</th>';
             }
             echo '</tr></thead><tbody>';
-            foreach (array_slice($rows, 0, 40) as $r) {
+            foreach (array_slice($rows, 0, $size) as $r) {
                 $rid = (int) $r['id'];
                 echo '<tr><td>' .
                     e($r['code']) .
@@ -287,7 +303,7 @@ function attendancePage(array $u): void
         }
         attendanceMarks();
         echo '<p data-attendance-feedback role="status" aria-live="polite"></p>';
-        pager(count($rows) > 40);
+        pager(count($rows) > $size,$size);
         echo '</section>';
         return;
     }
@@ -324,6 +340,7 @@ function lessonHistory(array $user): void
     echo '<section class="panel lesson-history" id="lesson-history"><h2>' . label('history') . '</h2>' .
         '<form method="get" action="#lesson-history" class="history-filters">';
     hidden('p', 'attendance');
+    hidden('per_page',paginationSize());
     echo '<label class="history-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" ' .
         'stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>' .
         '<input type="search" name="history_search" maxlength="150" aria-label="' . label('history_search') .
@@ -358,9 +375,10 @@ function lessonHistory(array $user): void
         echo '<p>' . label('history_empty') . '</p></div></section>';
         return;
     }
-    $offset = (pageNum() - 1) * 40;
+    $size = paginationSize();
+    $offset = (pageNum() - 1) * $size;
     $rows = query('SELECT l.id,l.day,g.name group_name,sub.name subject_name,teacher.name teacher_name' .
-        $source . ' ORDER BY l.day DESC,l.id DESC LIMIT 40 OFFSET ?', [...$args, $offset]);
+        $source . ' ORDER BY l.day DESC,l.id DESC LIMIT ? OFFSET ?', [...$args, $size,$offset]);
     foreach ($rows as $r) {
         echo '<a class="listrow" href="' .
             e(url('attendance', ['lesson' => $r['id']])) .
@@ -368,6 +386,6 @@ function lessonHistory(array $user): void
             e(implode(' · ', array_slice($r, 1))) .
             ' →</a>';
     }
-    pager($offset + 40 < $total);
+    pager($offset + $size < $total,$size);
     echo '</div></section>';
 }

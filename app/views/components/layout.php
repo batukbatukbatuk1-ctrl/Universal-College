@@ -39,6 +39,14 @@ function sidebarIcon(string $name): string
         'audit' => 'M3 12a9 9 0 1 1 2 6 M3 5v7h7 M12 7v6l3 2',
         'preferences' => 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z M3 12h18 M12 3c4 4 4 14 0 18-4-4-4-14 0-18z',
         'logout' => 'M11 4H4v16h7 M10 12h11 M17 8l4 4-4 4',
+        'search' => 'M21 21l-5-5 M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0',
+        'check' => 'M5 12l4 4L19 6',
+        'plus' => 'M12 5v14 M5 12h14',
+        'minus' => 'M5 12h14',
+        'filter' => 'M4 5h16l-6 7v5l-4 2v-7z',
+        'send' => 'M3 3l18 9-18 9 4-9z M7 12h14',
+        'edit' => 'M4 20h4L20 8l-4-4L4 16z M14 6l4 4',
+        'view' => 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6',
         default => 'M4 6h16 M4 12h16 M4 18h16',
     };
     return '<svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" ' .
@@ -69,6 +77,7 @@ function shellStart(string $p, array $u): void
         'administration' => ['users', 'import', 'audit'],
         'configuration' => ['profile', 'preferences', 'settings'],
     ];
+    $selectedPage = in_array($p,['academic_years','semesters','lesson_periods','policies','logins','backups'],true) ? 'settings' : $p;
     echo '<div class="shell"><aside id="sidebar" data-sidebar-user="' . e($u['id']) . '">' .
         '<div class="sidebar-header">' .
         brand(defaultLogo: 'assets/images/universal-college-logo.jpg', subtitle: 'sidebar_subtitle') .
@@ -78,7 +87,7 @@ function shellStart(string $p, array $u): void
         if (!$links) {
             continue;
         }
-        $active = in_array($p, $links, true);
+        $active = in_array($selectedPage, $links, true);
         $groupLabel = label('nav_' . $group);
         echo '<details data-menu-group="' . $group . '"' . ($active ? ' open data-active-group' : '') .
             '><summary title="' . $groupLabel . '">' . sidebarIcon($group) .
@@ -87,7 +96,7 @@ function shellStart(string $p, array $u): void
         foreach ($links as $link) {
             $caption = label($link === 'settings' ? 'sidebar_system_settings' : $link);
             echo '<a href="' . e(url($link)) . '" title="' . $caption . '"' .
-                ($p === $link ? ' aria-current="page"' : '') . '>' . sidebarIcon($link) .
+                ($selectedPage === $link ? ' aria-current="' . ($p === $link ? 'page' : 'location') . '"' : '') . '>' . sidebarIcon($link) .
                 '<span class="sidebar-label">' . $caption . '</span></a>';
         }
         echo '</div></details>';
